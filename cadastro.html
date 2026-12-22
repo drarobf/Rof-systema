@@ -474,7 +474,11 @@ async function init(){
   // ── MODO ÚNICO ──
   // Tem ?id= → precisa validar se existe e ainda está pendente.
   try {
-    const { data: rows, error } = await sb.from("rof_intake").select("status,data").eq("id", intakeId).maybeSingle();
+    // Lê pela função segura (funciona com a tabela fechada); se ela ainda não existir, usa o jeito antigo
+    let { data: rows, error } = await sb.rpc("rof_intake_ler", { p_id: intakeId });
+    if(error && /rof_intake_ler|PGRST202|42883/.test((error.code||"")+" "+(error.message||""))){
+      ({ data: rows, error } = await sb.from("rof_intake").select("status,data").eq("id", intakeId).maybeSingle());
+    }
     if(error || !rows){ showState("invalid"); return; }
     if(rows.status === "submitted" || rows.status === "approved"){ showState("already"); return; }
     showForm();
@@ -616,11 +620,16 @@ async function submitForm(){
     let error;
     if(intakeId){
       // ── MODO ÚNICO ── atualiza a fichinha pré-criada pela Dra.
-      const result = await sb.from("rof_intake").update({
-        data: data,
-        status: "submitted",
-        submitted_at: new Date().toISOString()
-      }).eq("id", intakeId);
+      let result = await sb.rpc("rof_intake_enviar", { p_id: intakeId, p_data: data });
+      if(result.error && /rof_intake_enviar|PGRST202|42883/.test((result.error.code||"")+" "+(result.error.message||""))){
+        result = await sb.from("rof_intake").update({
+          data: data,
+          status: "submitted",
+          submitted_at: new Date().toISOString()
+        }).eq("id", intakeId);
+      } else if(!result.error && result.data === false){
+        result = { error: new Error("este link já foi usado ou não está mais ativo.") };
+      }
       error = result.error;
     } else {
       // ── MODO PÚBLICO ── cria uma fichinha nova com o nome que o paciente digitou

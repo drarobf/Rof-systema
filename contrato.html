@@ -148,15 +148,18 @@ window.submitAssinatura=async function(intakeId,ptName){
   const btn=el("btn-submit");
   if(btn){btn.disabled=true;btn.textContent="Enviando...";}
   try{
-    const {data:row}=await _sb.from("rof_intake").select("data").eq("id",intakeId).single();
+    const row=await _rofLer(intakeId);
     const merged=Object.assign({},row?.data||{},{
       sigCanvas,sigTyped,sigNome:nome,sigCpf:cpf,
       assinadoEm:new Date().toISOString(),
       sigUserAgent:navigator.userAgent
     });
-    const {error}=await _sb.from("rof_intake").update({
-      status:"submitted",submitted_at:new Date().toISOString(),data:merged
-    }).eq("id",intakeId);
+    let {data:okEnvio,error}=await _sb.rpc("rof_intake_enviar",{p_id:intakeId,p_data:merged});
+    if(error&&_rofSemFuncao(error)){
+      ({error}=await _sb.from("rof_intake").update({
+        status:"submitted",submitted_at:new Date().toISOString(),data:merged
+      }).eq("id",intakeId));
+    }else if(!error&&okEnvio===false){error=new Error("este documento já foi assinado ou o link não está mais ativo.");}
     if(error)throw error;
     el("app").innerHTML=`<div class="header"><h1>ROF™</h1><div class="sub">Clínica Odontológica</div><div class="clinic">Dra. Rossana Batista Fucks — CRO/SC 21403</div></div>
     <div class="success-screen">
@@ -505,12 +508,21 @@ function buildContract(d, readOnly){
   </div>`}`;
 }
 
+// ── Leitura segura do documento (funciona com a tabela fechada) ──
+function _rofSemFuncao(e){return /rof_intake_|PGRST202|42883/.test(((e&&e.code)||"")+" "+((e&&e.message)||""));}
+async function _rofLer(id){
+  let {data,error}=await _sb.rpc("rof_intake_ler",{p_id:id});
+  if(error&&_rofSemFuncao(error)){({data,error}=await _sb.from("rof_intake").select("*").eq("id",id).single());}
+  if(error)throw error;
+  return data||null;
+}
 // ── Main ────────────────────────────────────────────────────────
 async function main(){
   const id=getIdFromUrl();
   if(!id){el("app").innerHTML=`<div class="header"><h1>ROF™</h1></div><div style="padding:30px;text-align:center;color:#888">⚠️ Link inválido — nenhum identificador encontrado.</div>`;return;}
   try{
-    const {data:row,error}=await _sb.from("rof_intake").select("*").eq("id",id).single();
+    let row=null,error=null;
+    try{row=await _rofLer(id);}catch(e){error=e;}
     if(error||!row){el("app").innerHTML=`<div class="header"><h1>ROF™</h1></div><div style="padding:30px;text-align:center;color:#888">⚠️ Contrato não encontrado. O link pode ter expirado.</div>`;return;}
     if(row.status==="submitted"||row.status==="approved"){
       const d=row.data||{};

@@ -80,6 +80,7 @@ dialog input,dialog select,dialog textarea{width:100%;background:var(--card);bor
   <div class="foot"><button id="excluir" type="button">Excluir</button><span><button id="cancelar" type="button">Cancelar</button> <button id="salvar" class="pri" type="button">Salvar</button></span></div>
 </dialog>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 /* CONFIGURAÇÃO — cole aqui a chave "anon public" do Supabase (a mesma do index.html).
    Sem a chave, o funil funciona só neste aparelho (salva no navegador). */
@@ -99,13 +100,21 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let leads=[],soQuentes=false,editId=null;
 
+// Login: usa a mesma entrada do Sistema ROF neste navegador (e-mail e senha)
+const _sbc=(window.supabase&&window.supabase.createClient)?window.supabase.createClient(SB_URL,SB_KEY):null;
+async function _token(){
+  try{if(_sbc){const {data}=await _sbc.auth.getSession();if(data&&data.session)return data.session.access_token;}}catch(e){}
+  return null;
+}
 async function sb(method,path,body){
-  const r=await fetch(SB_URL+'/rest/v1/crm_leads'+path,{method,headers:{apikey:SB_KEY,Authorization:'Bearer '+SB_KEY,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},body:body?JSON.stringify(body):undefined});
+  const tk=await _token();
+  if(!tk) throw new Error('Entre no Sistema ROF neste navegador para sincronizar o funil.');
+  const r=await fetch(SB_URL+'/rest/v1/crm_leads'+path,{method,headers:{apikey:SB_KEY,Authorization:'Bearer '+tk,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},body:body?JSON.stringify(body):undefined});
   if(!r.ok) throw new Error(await r.text());
   return method==='GET'?r.json():null;
 }
 async function carregar(){
-  if(SB_KEY){try{leads=await sb('GET','?order=criado_em.desc');$('modo').textContent='Sincronizado com o Supabase.';return}catch(e){$('modo').textContent='Não consegui conectar ao Supabase. Confira a chave e a tabela crm_leads. Usando os dados deste aparelho.'}}
+  if(SB_KEY){try{leads=await sb('GET','?order=criado_em.desc');$('modo').textContent='Sincronizado com o Supabase.';return}catch(e){$('modo').textContent=(/Entre no Sistema ROF/.test(e.message)?e.message:'Não consegui conectar ao Supabase.')+' Usando os dados deste aparelho.'}}
   else $('modo').textContent='Modo local: os leads ficam só neste aparelho até você colar a chave do Supabase.';
   try{leads=JSON.parse(localStorage.getItem('rof_crm')||'[]')}catch(e){leads=[]}
 }
