@@ -1668,7 +1668,7 @@ const _pendingCloudWrites = new Set();
 const _lastLocalWriteAt = {};
 const SYNC_QUEUE_MAX_AGE_MS = 30*24*60*60*1000;
 function _persistSyncQueue(){
-  localStorage.setItem("rof_sync_q",JSON.stringify(_syncQ));
+  try{localStorage.setItem("rof_sync_q",JSON.stringify(_syncQ));}catch(e){console.warn("Fila de sincronização não coube no navegador:",e);}
 }
 function _dropStaleQueuedSync(){
   const now=Date.now();
@@ -1723,6 +1723,25 @@ function _setSyncBadge(ok){
   el.textContent=ok?"● Nuvem":"○ Offline";
   el.style.color=ok?"#22c55e":"#6B6B6B";
 }
+// ── Proteções de sincronização (teste) ──────────────────────────────
+// _rofCloudLoaded: chaves que este aparelho já recebeu da nuvem nesta sessão.
+// Enquanto rof_pts/rof_apts não chegarem, este aparelho NÃO envia sua cópia local
+// (evita que uma cópia antiga substitua a da nuvem).
+var _rofCloudLoaded={};
+var _rofStorageFullWarned=false;
+var _rofSyncErrShown=false;
+var _rofHoldWarned=false;
+function _lsSet(k,str){
+  try{localStorage.setItem(k,str);return true;}
+  catch(e){
+    console.warn("Armazenamento do navegador cheio ao gravar "+k+":",e);
+    if(!_rofStorageFullWarned&&typeof toast==="function"){
+      _rofStorageFullWarned=true;
+      toast("O armazenamento deste navegador está cheio. Os dados da nuvem aparecem na tela, mas este aparelho não guarda cópia offline.","warning",10000);
+    }
+    return false;
+  }
+}
 function _applyCloudData(k,v){
   if(k==='rof_pts'&&Array.isArray(v)){
     // Mescla: preserva pacientes criados localmente enquanto nuvem estava offline
@@ -1739,13 +1758,13 @@ function _applyCloudData(k,v){
     if(changedPt){
       Promise.resolve(_sb.from('rof_store').upsert({key:k,data:merged},{onConflict:'key'})).catch(()=>{});
     }
-    localStorage.setItem(k,JSON.stringify(merged));
+    _lsSet(k,JSON.stringify(merged));
     ST.pts=mergePtXrays(mergePtPhotos(merged.map(normalizePt)));
   }else if(k==='rof_pts_deleted'&&v&&typeof v==='object'&&!Array.isArray(v)){
     // Mescla tombstones de pacientes: união local+nuvem
     const localTombPt=_loadPtTombstones();
     const mergedTombPt=Object.assign({},v,localTombPt);
-    localStorage.setItem(k,JSON.stringify(mergedTombPt));
+    _lsSet(k,JSON.stringify(mergedTombPt));
   }else if(k==='rof_apts'&&Array.isArray(v)){
     // Mescla: preserva agendamentos criados localmente enquanto nuvem estava offline
     const localApts=(()=>{try{return JSON.parse(localStorage.getItem(k)||"[]");}catch{return[];}})();
@@ -1761,31 +1780,32 @@ function _applyCloudData(k,v){
     if(changed){
       Promise.resolve(_sb.from('rof_store').upsert({key:k,data:merged},{onConflict:'key'})).catch(()=>{});
     }
-    localStorage.setItem(k,JSON.stringify(merged));
+    _lsSet(k,JSON.stringify(merged));
     ST.apts=merged;
   }else if(k==='rof_apts_deleted'&&v&&typeof v==='object'&&!Array.isArray(v)){
     // Mescla tombstones: união local+nuvem, nunca perde uma exclusão já registrada
     const localTomb=_loadAptTombstones();
     const merged=Object.assign({},v,localTomb);
-    localStorage.setItem(k,JSON.stringify(merged));
+    _lsSet(k,JSON.stringify(merged));
   }else if(k==='rof_pt_photos'&&v&&typeof v==='object'&&!Array.isArray(v)){
     // Mescla: fotos locais têm prioridade sobre nuvem (evita sync apagar foto recém-tirada)
     const localPh=_loadPtPhotos();
     const merged=Object.assign({},v,localPh);
-    localStorage.setItem(k,JSON.stringify(merged));
+    _lsSet(k,JSON.stringify(merged));
     ST.pts=mergePtPhotos((ST.pts||[]).map(normalizePt));
   }else if(k==='rof_pt_xrays'&&v&&typeof v==='object'&&!Array.isArray(v)){
     // Mescla: xrays locais têm prioridade sobre nuvem
     const localXr=_loadPtXrays();
     const merged=Object.assign({},v,localXr);
-    localStorage.setItem(k,JSON.stringify(merged));
+    _lsSet(k,JSON.stringify(merged));
     ST.pts=mergePtXrays((ST.pts||[]).map(normalizePt));
   }else{
-    localStorage.setItem(k,JSON.stringify(v));
+    _lsSet(k,JSON.stringify(v));
     // ── Atualiza o estado em memória conforme o tipo ──
     if(k==='rof_apts'&&Array.isArray(v))ST.apts=v;
     else if(k==='rof_bloqueios'&&Array.isArray(v))ST.bloqueios=v;
     else if(k==='rof_contas_pagar'&&Array.isArray(v))ST.contasPagar=v;
+    else if(k==='rof_contas_receber'&&Array.isArray(v))ST.contasReceber=v;
     else if(k==='rof_contas_recorrentes'&&Array.isArray(v))ST.contasRecorrentes=v;
     else if(k==='rof_fornecedores'&&Array.isArray(v))ST.fornecedores=v;
     else if(k==='rof_recorrentes_receber'&&Array.isArray(v))ST.recorrentesReceber=v;
@@ -1813,7 +1833,7 @@ async function syncFromCloud(opts){
   const el=document.getElementById("sync-badge");
   if(el){el.textContent="↻ Sincronizando...";el.style.color="var(--gold)";el.classList.add("sync-spin");}
   try{
-    const _timeout=new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),12000));
+    const _timeout=new Promise((_,rej)=>setTimeout(()=>rej(new Error("tempo esgotado")),45000));
     const {data:rows,error}=await Promise.race([_sb.from('rof_store').select('key,data,updated_at'),_timeout]);
     if(error)throw error;
     // Aplica os tombstones de exclusão ANTES do resto — assim, mesmo que 'rof_apts'/'rof_pts'
@@ -1826,12 +1846,17 @@ async function syncFromCloud(opts){
         try{localStorage.setItem(tk,JSON.stringify(mergedTomb));}catch{}
       }
     });
+    const _keyErrs=[];
     (rows||[]).forEach(({key:k,data:v})=>{
-      const recentLocalWrite=Date.now()-(_lastLocalWriteAt[k]||0)<8000;
-      if(_pendingCloudWrites.has(k)||_hasQueuedSync(k)||recentLocalWrite)return;
-      _applyCloudData(k,v);
-      _pendingCloudWrites.delete(k);
+      try{
+        const recentLocalWrite=Date.now()-(_lastLocalWriteAt[k]||0)<8000;
+        if(_pendingCloudWrites.has(k)||_hasQueuedSync(k)||recentLocalWrite)return;
+        _applyCloudData(k,v);
+        _rofCloudLoaded[k]=true;
+        _pendingCloudWrites.delete(k);
+      }catch(ke){console.warn("Falha ao aplicar "+k+":",ke);_keyErrs.push(k);}
     });
+    if(_keyErrs.length&&typeof toast==="function")toast("Parte dos dados não foi carregada ("+_keyErrs.join(", ")+").","warning",10000);
     _setSyncBadge(true);
     if(typeof render==="function")render();
     if(typeof checkBirthdays==="function")checkBirthdays();
@@ -1839,13 +1864,17 @@ async function syncFromCloud(opts){
   }catch(e){
     console.warn("syncFromCloud falhou:",e);
     _setSyncBadge(false);
+    if((opts.force||!_rofSyncErrShown)&&typeof toast==="function"){
+      _rofSyncErrShown=true;
+      toast("Não consegui atualizar da nuvem: "+((e&&e.message)||e),"error",10000);
+    }
     return false;
   }
 }
 window.syncFromCloud=syncFromCloud;
 async function forceCloudSync(){
   const ok=await syncFromCloud({force:true});
-  if(ok&&typeof toast==="function")toast("Dados atualizados da nuvem.","success");
+  if(ok&&typeof toast==="function")toast("Dados atualizados da nuvem: "+((ST.pts||[]).length)+" pacientes, "+((ST.apts||[]).length)+" agendamentos.","success",6000);
   else if(typeof toast==="function")toast("Não consegui atualizar agora. Verifique a internet.","warning");
 }
 window.forceCloudSync=forceCloudSync;
@@ -4204,6 +4233,16 @@ const save=(k,v)=>{
   try{localStorage.setItem(k,JSON.stringify(stripped));}catch(e){console.warn("localStorage cheio:",e);}
   // Feedback visual GLOBAL: pisca "✓ Salvo" no canto sempre que algo é salvo
   if(typeof _showSaveIndicator==="function")_showSaveIndicator();
+  if(SYNC_KEYS.has(k)&&_sbEnabled&&(k==='rof_pts'||k==='rof_apts')&&!_rofCloudLoaded[k]){
+    // Este aparelho ainda não recebeu a versão da nuvem nesta sessão: não envia a cópia local
+    // (poderia estar desatualizada e apagar dados de outro aparelho).
+    if(!_rofHoldWarned&&typeof toast==="function"){
+      _rofHoldWarned=true;
+      toast("Este aparelho ainda não recebeu os dados da nuvem. A alteração ficou só aqui. Toque em ↻ Atualizar da nuvem antes de editar.","warning",10000);
+    }
+    if(typeof syncFromCloud==="function")syncFromCloud({force:true});
+    return;
+  }
   if(SYNC_KEYS.has(k)){
     _lastLocalWriteAt[k]=Date.now();
     _pendingCloudWrites.add(k);
