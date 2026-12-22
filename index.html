@@ -1497,11 +1497,18 @@ select.inp option {
   <div class="ls-tagline">Função gera equilíbrio.<br/>Equilíbrio gera estética.<br/>Função e estética integradas geram harmonia facial.</div>
   <div class="ls-form">
     <div class="ls-input-wrap">
-      <input type="password" class="ls-inp" id="ls-pwd"
-        placeholder="senha de acesso"
+      <input type="email" class="ls-inp" id="ls-email" autocomplete="username"
+        placeholder="seu e-mail" style="letter-spacing:1px;text-transform:none"
+        onkeydown="if(event.key==='Enter')document.getElementById('ls-pwd').focus()"/>
+    </div>
+    <div class="ls-input-wrap">
+      <input type="password" class="ls-inp" id="ls-pwd" autocomplete="current-password"
+        placeholder="senha"
         onkeydown="if(event.key==='Enter')doLogin()"/>
     </div>
     <button class="ls-btn" onclick="doLogin()"><span>Entrar no Sistema</span></button>
+    <button type="button" onclick="rofPedirSenha()" style="margin-top:14px;background:none;border:none;color:#C6A46D;font-size:12px;cursor:pointer;text-decoration:underline">Criar ou trocar senha</button>
+    <div id="ls-msg" style="margin-top:10px;font-size:12px;color:#E2C99A;min-height:16px;text-align:center"></div>
   </div>
   <div class="ls-footer">Dra. Rossana Batista Fucks &nbsp;·&nbsp; CRO/SC 21403 &nbsp;·&nbsp; Itapema/SC</div>
 </div>
@@ -1557,18 +1564,7 @@ select.inp option {
 <script>
 // ── LOGIN DE EMERGÊNCIA — definido ANTES de qualquer outro código ──────────
 // Se qualquer linha posterior travar, este ainda funciona.
-window.doLogin=function(){
-  try{
-    var p=(document.getElementById("ls-pwd")||{value:""}).value.trim().toLowerCase();
-    if(p==="rof2024"){
-      try{localStorage.setItem("rof_auth","ok");}catch(e){}
-      location.reload();
-    }else{
-      var inp=document.getElementById("ls-pwd");
-      if(inp){inp.style.borderBottomColor="#c0392b";inp.value="";inp.placeholder="Senha incorreta";setTimeout(function(){inp.style.borderBottomColor="";inp.placeholder="senha de acesso";},2000);}
-    }
-  }catch(e){alert("Erro ao entrar: "+e.message);}
-};
+window.doLogin=function(){var m=document.getElementById("ls-msg");if(m)m.textContent="Carregando, tente de novo em 1 segundo.";};
 // ── CONSTANTS ──────────────────────────────────────────────────
 const G="#C6A46D",GL="#E2C99A",GD="#8B6914";
 const BG2="#131313",BG3="#181818",BD="rgba(198,164,109,.1)";
@@ -1589,7 +1585,7 @@ const LOGO_B64="PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9
 // ══════════════════════════════════════════════════════════════════
 const SUPABASE_URL      = 'https://dhgfoxdxihjkhzmctaea.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_tn4i8425nfjfR5gKkWFb-A_wNwBd6Ec';
-const APP_PASSWORD      = 'rof2024';
+const APP_PASSWORD      = null; // login pelo Supabase Auth (e-mail e senha)
 const AUTH_TOKEN_KEY    = 'rof_auth_token';
 const AUTH_TOKEN_KEYS   = [AUTH_TOKEN_KEY,'rof_jwt','rof_token'];
 
@@ -1629,6 +1625,7 @@ async function loginWithApi(password){
 // try/catch protege contra falha de carregamento do CDN (ex.: Android offline)
 const _sbStub={from:()=>({select:()=>Promise.resolve({data:[],error:null}),upsert:()=>Promise.resolve({error:null})})};
 const _sbEnabled = SUPABASE_URL.startsWith('https://') && SUPABASE_ANON_KEY.length > 20 && typeof window?.supabase?.createClient==='function';
+const _rofLinkTipo=((location.hash||'').match(/type=([a-z_]+)/)||[])[1]||'';
 const _sb=(()=>{
   if(!_sbEnabled)return _sbStub;
   try{return window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);}
@@ -4057,40 +4054,71 @@ function enterApp(localOnly){
   if(localOnly)toast("Acesso liberado em modo local.","success");
 }
 window.doLogin=async function(){
-  const rawVal=document.getElementById("ls-pwd")?.value||"";
-  const p=rawVal.trim().toLowerCase();
+  const email=(document.getElementById("ls-email")?.value||"").trim().toLowerCase();
+  const senha=document.getElementById("ls-pwd")?.value||"";
+  const msg=document.getElementById("ls-msg");
   const btn=document.querySelector(".ls-btn");
   const resetBtn=()=>{if(btn){btn.disabled=false;const sp=btn.querySelector("span");if(sp)sp.textContent="Entrar no Sistema";}};
+  if(!email||!senha){if(msg)msg.textContent="Digite seu e-mail e sua senha.";return;}
   if(btn){btn.disabled=true;const sp=btn.querySelector("span");if(sp)sp.textContent="Verificando...";}
+  if(msg)msg.textContent="";
   try{
-    let ok=false,localOnly=false;
-    if(p===APP_PASSWORD){
-      ok=true;localOnly=true;
-      try{localStorage.setItem("rof_auth","ok");}catch(e){}
-    }else if(SUPABASE_URL){
-      try{
-        await loginWithApi(p);
-        ok=true;
-      }catch(err){
-        const canUseOffline=(!navigator.onLine&&localStorage.getItem("rof_auth")==="ok");
-        const apiUnavailable=!navigator.onLine||!err.status||err.status>=500||err.status===404;
-        if(apiUnavailable&&canUseOffline){ok=true;localOnly=true;}
-      }
-    }
+    if(!_sbEnabled||!_sb.auth)throw new Error("Sem conexão com o servidor de login.");
+    const {error}=await _sb.auth.signInWithPassword({email,password:senha});
     resetBtn();
-    if(ok){
-      try{enterApp(localOnly);}catch(e){console.error("enterApp error:",e);}
-      if(_sbEnabled)try{await syncFromCloud();}catch(e){}
-    }else{
+    if(error){
       const inp=document.getElementById("ls-pwd");
-      if(inp){inp.style.borderBottomColor="var(--red)";inp.value="";inp.placeholder="Senha incorreta";setTimeout(()=>{inp.style.borderBottomColor="";inp.placeholder="senha de acesso";},2000);}
+      if(inp){inp.value="";}
+      if(msg)msg.textContent=(/invalid/i.test(error.message)?"E-mail ou senha incorretos.":"Não consegui entrar: "+error.message);
+      return;
     }
+    try{enterApp(false);}catch(e){console.error("enterApp error:",e);}
+    try{await syncFromCloud({force:true});}catch(e){}
   }catch(e){
     resetBtn();
     console.error("doLogin error:",e);
-    if(typeof toast==="function")toast("Erro: "+e.message,"error");
+    if(msg)msg.textContent=navigator.onLine?("Erro ao entrar: "+e.message):"Sem internet. Conecte-se para entrar.";
   }
 };
+window.rofPedirSenha=async function(){
+  const email=(document.getElementById("ls-email")?.value||"").trim().toLowerCase();
+  const msg=document.getElementById("ls-msg");
+  if(!email){if(msg)msg.textContent="Digite seu e-mail acima e toque de novo em Criar ou trocar senha.";return;}
+  try{
+    const {error}=await _sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+    if(error)throw error;
+    if(msg)msg.textContent="Pronto! Abra o e-mail do Supabase e toque no link para criar sua senha.";
+  }catch(e){if(msg)msg.textContent="Não consegui enviar: "+(e.message||e);}
+};
+function rofModalNovaSenha(){
+  if(document.getElementById("rof-nova-senha"))return;
+  const m=document.createElement("div");
+  m.id="rof-nova-senha";
+  m.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px";
+  m.innerHTML=`<div style="background:#131313;border:1px solid #8B6914;border-radius:14px;padding:24px;max-width:360px;width:100%;color:#eee;font-family:Inter,sans-serif">
+    <div style="color:#E2C99A;font-size:16px;font-weight:700;margin-bottom:6px">Criar sua senha</div>
+    <div style="font-size:12px;color:#aaa;margin-bottom:14px">Use pelo menos 8 caracteres. Ela vale para o celular e o notebook.</div>
+    <input id="ns1" type="password" autocomplete="new-password" placeholder="nova senha" style="width:100%;padding:10px;margin-bottom:8px;background:#0b0b0b;border:1px solid #333;border-radius:8px;color:#fff">
+    <input id="ns2" type="password" autocomplete="new-password" placeholder="repita a nova senha" style="width:100%;padding:10px;margin-bottom:12px;background:#0b0b0b;border:1px solid #333;border-radius:8px;color:#fff">
+    <div id="ns-msg" style="font-size:12px;color:#E2C99A;min-height:16px;margin-bottom:10px"></div>
+    <button id="ns-btn" style="width:100%;padding:11px;border:none;border-radius:8px;background:linear-gradient(135deg,#8B6914,#E2C99A,#C6A46D);color:#111;font-weight:700;cursor:pointer">Salvar senha</button>
+  </div>`;
+  document.body.appendChild(m);
+  document.getElementById("ns-btn").onclick=async()=>{
+    const a=document.getElementById("ns1").value,b=document.getElementById("ns2").value,out=document.getElementById("ns-msg");
+    if(a.length<8){out.textContent="A senha precisa ter pelo menos 8 caracteres.";return;}
+    if(a!==b){out.textContent="As duas senhas não são iguais.";return;}
+    out.textContent="Salvando...";
+    const {error}=await _sb.auth.updateUser({password:a});
+    if(error){out.textContent="Não consegui salvar: "+error.message;return;}
+    m.remove();
+    try{history.replaceState(null,"",location.pathname);}catch(e){}
+    if(typeof toast==="function")toast("Senha criada! Use seu e-mail e essa senha para entrar.","success",5000);
+    try{enterApp(false);}catch(e){}
+    try{await syncFromCloud({force:true});}catch(e){}
+  };
+}
+
 // Botão Voltar na ficha do paciente — pede confirmação antes de sair
 window.voltarListaPt=function(){
   const p=findPtById&&findPtById(ST.selPt);
@@ -4110,14 +4138,22 @@ window.voltarListaPt=function(){
   // Auto-fecha em 5s se não interagir
   setTimeout(()=>document.getElementById("voltar-confirm")?.remove(),5000);
 };
-window.doLogout=function(){
-  localStorage.removeItem("rof_auth");
-  clearAuthToken();
+window.doLogout=async function(){
+  try{if(_sb.auth)await _sb.auth.signOut();}catch(e){}
   location.reload();
 };
 // Auto-login
-(function(){
-  if(localStorage.getItem("rof_auth")==="ok"){
+(async function(){
+  let temSessao=false;
+  try{
+    if(_sbEnabled&&_sb.auth){
+      _sb.auth.onAuthStateChange((ev)=>{if(ev==="PASSWORD_RECOVERY")rofModalNovaSenha();});
+      const {data}=await _sb.auth.getSession();
+      temSessao=!!(data&&data.session);
+    }
+  }catch(e){console.warn("sessão:",e);}
+  if(temSessao&&(_rofLinkTipo==="recovery"||_rofLinkTipo==="invite")){rofModalNovaSenha();return;}
+  if(temSessao){
     const ls=document.getElementById("ls"),app=document.getElementById("layout");
     if(ls)ls.remove();
     if(app)setTimeout(()=>app.classList.add("show"),100);
