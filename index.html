@@ -1758,7 +1758,7 @@ function _applyCloudData(k,v){
       _rofUpload(k,merged,0);
     }
     _lsSet(k,JSON.stringify(merged));
-    ST.pts=mergePtXrays(mergePtPhotos(merged.map(normalizePt)));
+    ST.pts=_rofReporFotos(mergePtXrays(mergePtPhotos(merged.map(normalizePt))));
   }else if(k==='rof_pts_deleted'&&v&&typeof v==='object'&&!Array.isArray(v)){
     // Mescla tombstones de pacientes: união local+nuvem
     const localTombPt=_loadPtTombstones();
@@ -1833,7 +1833,7 @@ async function syncFromCloud(opts){
   if(el){el.textContent="↻ Sincronizando...";el.style.color="var(--gold)";el.classList.add("sync-spin");}
   try{
     const _timeout=new Promise((_,rej)=>setTimeout(()=>rej(new Error("tempo esgotado")),45000));
-    const {data:rows,error}=await Promise.race([_sb.from('rof_store').select('key,data,updated_at'),_timeout]);
+    const {data:rows,error}=await Promise.race([_sb.from('rof_store').select('key,data,updated_at').not('key','like','rof_ptfotos_%'),_timeout]);
     if(error)throw error;
     // Aplica os tombstones de exclusão ANTES do resto — assim, mesmo que 'rof_apts'/'rof_pts'
     // venham antes de seus '..._deleted' nesta mesma leitura, a filtragem já os enxerga
@@ -1859,6 +1859,7 @@ async function syncFromCloud(opts){
     _setSyncBadge(true);
     if(typeof render==="function")render();
     if(typeof checkBirthdays==="function")checkBirthdays();
+    if(_rofCloudLoaded['rof_pts']&&typeof _rofMigrarFotos==="function")setTimeout(_rofMigrarFotos,2000);
     return true;
   }catch(e){
     console.warn("syncFromCloud falhou:",e);
@@ -1879,10 +1880,24 @@ async function forceCloudSync(){
 window.forceCloudSync=forceCloudSync;
 
 // ── BACKUP EXPORT / IMPORT ────────────────────────────────────────
-window.exportarBackup=function(){
+window.exportarBackup=async function(){
   const keys=["rof_pts","rof_apts","rof_procs","rof_caixa","rof_whats_templates","rof_orientacoes","rof_pt_photos","rof_contas_pagar","rof_labs","rof_contas_receber","rof_contas_recorrentes","rof_fornecedores","rof_recorrentes_receber"];
   const backup={_v:1,_ts:new Date().toISOString(),_app:"Sistema ROF"};
   keys.forEach(k=>{try{backup[k]=JSON.parse(localStorage.getItem(k)||"null");}catch{backup[k]=null;}});
+  if(Array.isArray(ST.pts)&&ST.pts.length)backup.rof_pts=ST.pts.map(({photo,xrays,...r})=>r);
+  let fotosNuvem={};
+  try{
+    if(_sbEnabled){
+      toast("Preparando o backup com as fotos…","info",3000);
+      const r=await _sb.from('rof_store').select('key,data').like('key','rof_ptfotos_%');
+      if(r.error)throw r.error;
+      (r.data||[]).forEach(x=>{fotosNuvem[x.key.slice(12)]=x.data;});
+    }
+  }catch(e){toast("Não consegui baixar as fotos clínicas da nuvem; o backup sai sem elas.","warning",8000);}
+  if(Array.isArray(backup.rof_pts))backup.rof_pts=backup.rof_pts.map(p=>{
+    const f=fotosNuvem[String(p.id)]||_fotosCache[String(p.id)];
+    return Array.isArray(f)?Object.assign({},p,{fotos:f}):p;
+  });
   const blob=new Blob([JSON.stringify(backup,null,2)],{type:"application/json"});
   const url=URL.createObjectURL(blob);
   const a=document.createElement("a");
@@ -4225,6 +4240,75 @@ function _showSaveIndicator(){
 }
 window._showSaveIndicator=_showSaveIndicator;
 
+// ── FOTOS CLÍNICAS: cada paciente tem a sua linha na nuvem (rof_ptfotos_<id>) ──
+// A lista de pacientes (rof_pts) fica leve: as fotos só são baixadas quando você abre a aba Fotos.
+var PT_FOTOS_PREFIX='rof_ptfotos_';
+var _fotosState={};   // id -> {loaded, loading, sig}
+var _fotosCache={};   // id -> fotos já carregadas nesta sessão
+function _fotoSig(arr){try{return (arr||[]).map(function(f){return [f.id,f.date,f.cat,f.titulo,(f.data||'').length].join('|');}).join(';');}catch(e){return '';}}
+function _rofReporFotos(pts){
+  return (pts||[]).map(function(p){
+    var k=String(p&&p.id); var st=_fotosState[k];
+    if(!(st&&st.loaded&&_fotosCache[k]))return p;
+    // outro aparelho com a versão antiga pode ter posto fotos novas dentro da lista: junta sem perder nenhuma
+    var cache=_fotosCache[k], ids=new Set(cache.map(function(f){return String(f.id);}));
+    var extras=Array.isArray(p.fotos)?p.fotos.filter(function(f){return f&&!ids.has(String(f.id));}):[];
+    if(extras.length){cache=cache.concat(extras);_fotosCache[k]=cache;st.sig=_fotoSig(cache);_rofUpload(PT_FOTOS_PREFIX+k,cache,0);}
+    return Object.assign({},p,{fotos:cache});
+  });
+}
+function rofFotosCarregadas(id){var st=_fotosState[String(id)];return !!(st&&st.loaded);}
+async function rofCarregarFotos(id){
+  var k=String(id); var st=_fotosState[k]||(_fotosState[k]={});
+  if(st.loaded||st.loading||!_sbEnabled)return st.loaded;
+  st.loading=true;
+  try{
+    var r=await _sb.from('rof_store').select('data').eq('key',PT_FOTOS_PREFIX+k).maybeSingle();
+    if(r.error)throw r.error;
+    var nuvem=Array.isArray(r.data&&r.data.data)?r.data.data:[];
+    var p=findPtById(id); var local=(p&&Array.isArray(p.fotos))?p.fotos:[];
+    var ids=new Set(nuvem.map(function(f){return String(f.id);}));
+    var juntas=nuvem.concat(local.filter(function(f){return !ids.has(String(f.id));}));
+    if(juntas.length!==nuvem.length){
+      // fotos que só existiam dentro da lista de pacientes: grava a linha própria ANTES de tirar da lista
+      var w=await _sb.from('rof_store').upsert({key:PT_FOTOS_PREFIX+k,data:juntas},{onConflict:'key'});
+      if(w.error)throw w.error;
+    }
+    _fotosCache[k]=juntas; st.sig=_fotoSig(juntas); st.loaded=true;
+    ST.pts=(ST.pts||[]).map(function(x){return sameId(x.id,id)?Object.assign({},x,{fotos:juntas}):x;});
+  }catch(e){console.warn('Fotos do paciente '+k+' não carregaram:',e);st.err=true;}
+  st.loading=false;
+  if(typeof render==="function")render();
+  return st.loaded;
+}
+var _rofMigrando=false,_rofMigrado=false;
+async function _rofMigrarFotos(){
+  if(_rofMigrando||_rofMigrado||!_sbEnabled)return;
+  var pend=(ST.pts||[]).filter(function(p){return p&&Array.isArray(p.fotos)&&p.fotos.length&&!rofFotosCarregadas(p.id);});
+  if(!pend.length){_rofMigrado=true;return;}
+  _rofMigrando=true;
+  var ok=0;
+  for(var i=0;i<pend.length;i++){if(await rofCarregarFotos(pend[i].id))ok++;}
+  _rofMigrando=false;
+  if(ok===pend.length){_rofMigrado=true;save("rof_pts",ST.pts);}   // salva a lista já sem as fotos
+}
+function _rofTirarFotos(v){
+  return v.map(function(p){
+    if(!p||typeof p!=='object')return p;
+    var k=String(p.id); var st=_fotosState[k];
+    var r=Object.assign({},p); delete r.photo; delete r.xrays;
+    if(Array.isArray(p.fotos)){
+      if(st&&st.loaded){
+        var sig=_fotoSig(p.fotos);
+        if(sig!==st.sig){st.sig=sig;_fotosCache[k]=p.fotos;_rofUpload(PT_FOTOS_PREFIX+k,p.fotos,300);}
+        delete r.fotos;
+      }else if(!p.fotos.length){delete r.fotos;}
+      else{ rofCarregarFotos(p.id); }   // ainda não carregou: mantém na lista até gravar a linha própria
+    }
+    return r;
+  });
+}
+
 // ── Envio à nuvem em fila ─────────────────────────────────────────
 // Um envio por vez para cada chave, sempre com a versão mais nova.
 // Antes, cada alteração disparava um envio inteiro de pacientes (~4 MB);
@@ -4264,7 +4348,7 @@ window.addEventListener('beforeunload',function(e){if(_rofPendingCount()){e.prev
 const save=(k,v)=>{
   // Fotos e Rx ficam em chaves separadas e NÃO vão à nuvem (imagens base64 são grandes demais — só localStorage)
   // eslint-disable-next-line no-unused-vars
-  const stripped=(k==='rof_pts'&&Array.isArray(v))?v.map(({photo,xrays,...r})=>r):v;
+  const stripped=(k==='rof_pts'&&Array.isArray(v))?_rofTirarFotos(v):v;
   try{localStorage.setItem(k,JSON.stringify(stripped));}catch(e){console.warn("localStorage cheio:",e);}
   // Feedback visual GLOBAL: pisca "✓ Salvo" no canto sempre que algo é salvo
   if(typeof _showSaveIndicator==="function")_showSaveIndicator();
@@ -8888,6 +8972,13 @@ window.printPlano=function(ptId){
 var FOTO_CATS=["Antes/Depois","Frente","Perfil D","Perfil E","3/4 D","3/4 E","Sorriso","Intraoral","HOF — Botox","HOF — Preenchimento","HOF — Peeling","HOF — Bioestimulador","HOF — Microagulhamento","Pós-operatório","Outra"];
 
 function renderFotos(p){
+  if(!rofFotosCarregadas(p.id)){
+    rofCarregarFotos(p.id);
+    var _st=_fotosState[String(p.id)]||{};
+    if(!(p.fotos&&p.fotos.length))return _st.err
+      ?"<div class='card' style='text-align:center;padding:28px;color:#888'>Não consegui carregar as fotos agora. <button class='bg' onclick='_fotosState["+jsArg(String(p.id))+"]={};set({})' style='margin-left:6px'>Tentar de novo</button></div>"
+      :"<div class='card' style='text-align:center;padding:28px;color:#888'>Carregando fotos…</div>";
+  }
   var fotos=(p.fotos||[]).slice().sort(function(a,b){return b.date.localeCompare(a.date);});
   var catFilter=ST.fotoCat||"Todas";
   var allCats=["Todas",...new Set(fotos.map(function(f){return f.cat||"Outra";}))];
@@ -8949,6 +9040,7 @@ function renderFotos(p){
 window.openFotoUpload=function(ptId){
   var p=findPtById(ptId);
   if(!p)return;
+  if(!rofFotosCarregadas(ptId)&&_sbEnabled){toast("Aguarde as fotos deste paciente carregarem.","warning");rofCarregarFotos(ptId);return;}
   var catOpts=FOTO_CATS.map(function(c){return "<option value='"+c+"'>"+c+"</option>";}).join("");
   var m=document.createElement("div");m.className="mbg";m.id="foto-modal";
   m.innerHTML="<div class='mbx' style='max-width:460px'><div class='mhd'>"
