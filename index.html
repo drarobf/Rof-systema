@@ -1755,7 +1755,7 @@ function _applyCloudData(k,v){
     if(Object.keys(tombPt).length)merged=merged.filter(p=>!(p&&tombPt[String(p.id)]));
     const changedPt=localOnly.length>0||merged.length!==beforeCountPt;
     if(changedPt){
-      Promise.resolve(_sb.from('rof_store').upsert({key:k,data:merged},{onConflict:'key'})).catch(()=>{});
+      _rofUpload(k,merged,0);
     }
     _lsSet(k,JSON.stringify(merged));
     ST.pts=mergePtXrays(mergePtPhotos(merged.map(normalizePt)));
@@ -1777,7 +1777,7 @@ function _applyCloudData(k,v){
     if(Object.keys(tomb).length)merged=merged.filter(a=>!(a&&tomb[String(a.id)]));
     const changed=localOnly.length>0||merged.length!==beforeCount;
     if(changed){
-      Promise.resolve(_sb.from('rof_store').upsert({key:k,data:merged},{onConflict:'key'})).catch(()=>{});
+      _rofUpload(k,merged,0);
     }
     _lsSet(k,JSON.stringify(merged));
     ST.apts=merged;
@@ -4225,6 +4225,42 @@ function _showSaveIndicator(){
 }
 window._showSaveIndicator=_showSaveIndicator;
 
+// ── Envio à nuvem em fila ─────────────────────────────────────────
+// Um envio por vez para cada chave, sempre com a versão mais nova.
+// Antes, cada alteração disparava um envio inteiro de pacientes (~4 MB);
+// vários ao mesmo tempo travavam o banco e o último cadastro não era salvo.
+var _rofUp={};
+function _rofPendingCount(){return Object.keys(_rofUp).filter(function(k){var u=_rofUp[k];return u.busy||u.next!==undefined;}).length;}
+function _rofUpload(k,v,delay){
+  var u=_rofUp[k]||(_rofUp[k]={busy:false,next:undefined,timer:null,tries:0});
+  u.next=v;
+  if(u.busy)return;
+  clearTimeout(u.timer);
+  u.timer=setTimeout(function(){_rofUploadRun(k);},delay==null?(k==='rof_pts'?1500:400):delay);
+}
+async function _rofUploadRun(k){
+  var u=_rofUp[k]; if(!u||u.busy||u.next===undefined)return;
+  if(!navigator.onLine){_setSyncBadge(false);clearTimeout(u.timer);u.timer=setTimeout(function(){_rofUploadRun(k);},15000);return;}
+  var v=u.next; u.next=undefined; u.busy=true;
+  var ok=false;
+  try{var r=await _sb.from('rof_store').upsert({key:k,data:v},{onConflict:'key'});ok=!r.error;if(r.error)console.warn('Envio de '+k+' falhou:',r.error);}
+  catch(e){console.warn('Envio de '+k+' falhou:',e);}
+  u.busy=false;
+  if(ok){
+    u.tries=0;
+    if(u.next===undefined){_clearPendingWrite(k);_setSyncBadge(true);}
+    else _rofUploadRun(k);
+  }else{
+    if(u.next===undefined)u.next=v;
+    u.tries++;
+    _setSyncBadge(false);
+    if(u.tries===2&&typeof toast==="function")toast("Ainda não consegui salvar na nuvem. Vou tentar de novo sozinho; não feche o sistema agora.","warning",9000);
+    clearTimeout(u.timer);
+    u.timer=setTimeout(function(){_rofUploadRun(k);},Math.min(60000,5000*u.tries));
+  }
+}
+window.addEventListener('beforeunload',function(e){if(_rofPendingCount()){e.preventDefault();e.returnValue='Ainda salvando na nuvem.';return e.returnValue;}});
+
 const save=(k,v)=>{
   // Fotos e Rx ficam em chaves separadas e NÃO vão à nuvem (imagens base64 são grandes demais — só localStorage)
   // eslint-disable-next-line no-unused-vars
@@ -4245,17 +4281,7 @@ const save=(k,v)=>{
   if(SYNC_KEYS.has(k)){
     _lastLocalWriteAt[k]=Date.now();
     _pendingCloudWrites.add(k);
-    if(navigator.onLine){
-      _sb.from('rof_store').upsert({key:k,data:stripped},{onConflict:'key'})
-        .then(({error})=>{if(!error){_clearPendingWrite(k);_setSyncBadge(true);}else throw error;})
-        .catch(()=>{
-          _queueSync(k,stripped);
-          _setSyncBadge(false);
-        });
-    }else{
-      _queueSync(k,stripped);
-      _setSyncBadge(false);
-    }
+    _rofUpload(k,stripped);
   }
 };
 const isMob=()=>window.innerWidth<=768;
