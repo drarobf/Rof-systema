@@ -13177,42 +13177,24 @@ window.sendAI=async()=>{
   const finish=t=>set({aiMsgs:[...nm,{r:"a",t}],aiLoad:false});
   set({aiMsgs:nm,aiLoad:true,aiInp:""});
 
-  const token=getAuthToken();
-  const staticGithubHost=/\.github\.io$/i.test(location.hostname);
-  if(!token){
-    finish(staticGithubHost
-      ?"A Júlia IA precisa de uma função segura no servidor para proteger a chave da API. Como esta versão está no GitHub Pages, os demais módulos continuam funcionando normalmente e a IA fica indisponível até essa função ser publicada."
-      :"Estou em modo local e preciso de uma sessão online para acessar a Júlia IA. Entre novamente quando houver conexão; os demais módulos continuam funcionando normalmente.");
-    return;
-  }
-
+  // Júlia IA: função segura no Supabase (a chave da IA fica só no servidor)
   try{
-    const res=await fetch("/api/ai",{
-      method:"POST",
-      headers:{
-        "Content-Type":"application/json",
-        "Authorization":"Bearer "+token
-      },
-      body:JSON.stringify({messages:nm})
-    });
-    let data={};
-    try{data=await res.json();}catch{}
-
-    if(res.status===401){
-      clearAuthToken();
-      finish("Sua sessão online expirou. Faça login novamente para reativar a Júlia IA; seus dados locais permanecem salvos.");
-      return;
+    const {data:sess}=await _sb.auth.getSession();
+    if(!sess||!sess.session){finish("Entre no Sistema ROF com seu e-mail e senha para conversar com a Júlia.");return;}
+    const {data,error}=await _sb.functions.invoke("julia",{body:{messages:nm}});
+    if(error){
+      let msgErr="";
+      try{const b=await error.context.json();msgErr=b&&b.error||"";}catch(e){}
+      throw new Error(msgErr||error.message||"Erro na Júlia IA");
     }
-    if(!res.ok)throw new Error(data.error||"Erro na Júlia IA");
-
-    const text=(data.text||"").trim();
+    const text=((data&&data.text)||"").trim();
     if(!text)throw new Error("Resposta vazia da Júlia IA");
     finish(text);
   }catch(err){
     console.warn("Júlia IA fallback:",err);
     const fallback=!navigator.onLine
       ?"Estou sem conexão agora, então não consigo consultar a Júlia IA neste momento. Assim que a internet voltar, tente enviar a mensagem novamente."
-      :"Não consegui falar com a Júlia IA agora. A conversa ficou salva na tela; tente novamente em instantes.";
+      :("Não consegui falar com a Júlia IA agora"+(err&&err.message?" ("+err.message+")":"")+". A conversa ficou salva na tela; tente novamente em instantes.");
     finish(fallback);
   }
 };
